@@ -99,6 +99,10 @@ def main():
                          "off-peak and blunts the congestion test.")
     ap.add_argument("--baseline-window", type=int, default=21,
                     help="Samples in the rolling window (odd number, centred)")
+    ap.add_argument("--slow-s", type=float, default=10.0,
+                    help="Per-day summary: TTFT above this counts as slow")
+    ap.add_argument("--slots-per-day", type=int, default=288,
+                    help="Expected probes per day (288 = every 5 minutes)")
     args = ap.parse_args()
 
     rows = []
@@ -109,10 +113,24 @@ def main():
                 if line:
                     rows.append(json.loads(line))
 
+    # A 404 on the target means the model ID was not served (typo, scope, or
+    # retirement), so the probe never measured anything. Exclude it from both
+    # usable and failed, but report when it happened: a block of 404s at the
+    # end of a run is a retirement, not a setup error.
+    invalid = [r for r in rows if (r.get("target") or {}).get("status") == 404]
+    rows = [r for r in rows if (r.get("target") or {}).get("status") != 404]
+    if invalid:
+        by_day = Counter(r["timestamp"][:10] for r in invalid)
+        print(f"excluded: {len(invalid)} target-404 probes (model not served)  "
+              + "  ".join(f"{d}:{n}" for d, n in sorted(by_day.items())))
+        print(f"          first {min(r['timestamp'] for r in invalid)[:19]}  "
+              f"last {max(r['timestamp'] for r in invalid)[:19]}")
+
     ok = [r for r in rows if r.get("ok")]
     failed = [r for r in rows if not r.get("ok")]
 
-    print(f"samples: {len(rows)} total, {len(ok)} usable, {len(failed)} failed")
+    print(f"samples: {len(rows)} legitimate, {len(ok)} usable, "
+          f"{len(failed)} failed")
     if failed:
         errs = Counter((r.get("target") or {}).get("error", "?")[:60]
                        for r in failed)
@@ -156,6 +174,33 @@ def main():
         print(f"\n=== control model TTFT  (n={len(ctrl)})")
         print(f"  p50 {pct(ctrl,0.5):.3f}s   p99 {pct(ctrl,0.99):.3f}s   "
               f"max {max(ctrl):.3f}s")
+
+    print(f"\n=== per day (UTC)  slots = probes recorded / {args.slots_per_day}; "
+          f"slow = TTFT > {args.slow_s:g}s")
+    print("  fail = probes with no first token. slow% is over probes that "
+          "returned one, so a\n  day with many failures understates how bad "
+          "it was: read the two together.")
+    print(f"  {'day':10s}  {'slots':>9s}  "
+          f"{'ctrl n':>6s} {'fail':>4s} {'slow%':>6s} {'peak':>8s}  "
+          f"{'tgt n':>6s} {'fail':>4s} {'slow%':>6s} {'peak':>8s}")
+    days = defaultdict(list)
+    for r in rows:
+        days[r["timestamp"][:10]].append(r)
+    for day in sorted(days):
+        rs = days[day]
+        cells = []
+        for key in ("control", "target"):
+            probed = [r[key] for r in rs if r.get(key)]
+            v = [p["ttft_s"] for p in probed if p.get("ttft_s") is not None]
+            nfail = len(probed) - len(v)
+            if v:
+                slow = 100.0 * sum(1 for x in v if x > args.slow_s) / len(v)
+                cells.append(f"{len(v):6d} {nfail:4d} {slow:5.1f}% "
+                             f"{max(v):7.2f}s")
+            else:
+                cells.append(f"{0:6d} {nfail:4d} {'-':>6s} {'-':>8s}")
+        print(f"  {day}  {len(rs):4d}/{args.slots_per_day:<4d}  "
+              f"{cells[0]}  {cells[1]}")
 
     print(f"\n=== spike classification  (spike = TTFT >= "
           f"{args.spike_threshold}x baseline; {args.baseline} baseline"

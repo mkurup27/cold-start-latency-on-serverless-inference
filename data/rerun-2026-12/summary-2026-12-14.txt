@@ -1,0 +1,44 @@
+samples: 2016 legitimate, 2016 usable, 0 failed
+window:  2026-12-03T09:05:01.794045+00:00  ->  2026-12-10T09:00:01.345585+00:00
+
+=== target TTFT distribution  (n=2016)
+  p50     1.520s
+  p90     1.909s
+  p95     2.033s
+  p99     2.529s
+  max     5.252s
+  min     0.666s
+
+  baseline inter-token latency: 4.5 ms
+
+=== control model TTFT  (n=2016)
+  p50 1.582s   p99 2.907s   max 13.283s
+
+=== per day (UTC)  slots = probes recorded / 288; slow = TTFT > 10s
+  fail = probes with no first token. slow% is over probes that returned one, so a
+  day with many failures understates how bad it was: read the two together.
+  day             slots  ctrl n fail  slow%     peak   tgt n fail  slow%     peak
+  2026-12-03   179/288      179    0   0.0%    2.79s     179    0   0.0%    2.60s
+  2026-12-04   288/288      288    0   0.3%   10.34s     288    0   0.0%    2.62s
+  2026-12-05   288/288      288    0   0.0%    3.92s     288    0   0.0%    5.25s
+  2026-12-06   288/288      288    0   0.0%    6.87s     288    0   0.0%    3.20s
+  2026-12-07   288/288      288    0   0.3%   13.28s     288    0   0.0%    2.99s
+  2026-12-08   288/288      288    0   0.0%    7.05s     288    0   0.0%    3.79s
+  2026-12-09   288/288      288    0   0.0%    4.57s     288    0   0.0%    2.95s
+  2026-12-10   109/288      109    0   0.0%    4.32s     109    0   0.0%    3.44s
+
+=== spike classification  (spike = TTFT >= 3.0x baseline; rolling baseline, window=21)
+  ITL baseline spread across the run: 0.0-347.4 ms (34742.0x)
+  ^ wide. The congestion discriminator is blunt at this spread; prefer the rolling baseline and treat congestion labels as weak evidence.
+  normal                  2015  (99.95%)
+  congestion                 1  ( 0.05%)
+
+=== largest 1 non-normal samples
+      5.25s  2026-12-05T05:50:01  congestion
+            inter-token latency also degraded (5ms vs 2ms baseline)
+
+=== cold-start candidates: 0 of 2016 samples (0.00%)
+
+  These are samples where a target-model TTFT spike survived all
+  four discriminators. That is consistent with a pool scale-up /
+  model load, but is not proof of one. Report as 'consistent with'.

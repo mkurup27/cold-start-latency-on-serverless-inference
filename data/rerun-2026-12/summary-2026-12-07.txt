@@ -1,0 +1,41 @@
+samples: 1046 legitimate, 1046 usable, 0 failed
+window:  2026-12-03T09:05:01.794045+00:00  ->  2026-12-07T00:10:01.967793+00:00
+
+=== target TTFT distribution  (n=1046)
+  p50     1.505s
+  p90     1.889s
+  p95     1.993s
+  p99     2.334s
+  max     5.252s
+  min     0.666s
+
+  baseline inter-token latency: 4.2 ms
+
+=== control model TTFT  (n=1046)
+  p50 1.548s   p99 2.907s   max 10.335s
+
+=== per day (UTC)  slots = probes recorded / 288; slow = TTFT > 10s
+  fail = probes with no first token. slow% is over probes that returned one, so a
+  day with many failures understates how bad it was: read the two together.
+  day             slots  ctrl n fail  slow%     peak   tgt n fail  slow%     peak
+  2026-12-03   179/288      179    0   0.0%    2.79s     179    0   0.0%    2.60s
+  2026-12-04   288/288      288    0   0.3%   10.34s     288    0   0.0%    2.62s
+  2026-12-05   288/288      288    0   0.0%    3.92s     288    0   0.0%    5.25s
+  2026-12-06   288/288      288    0   0.0%    6.87s     288    0   0.0%    3.20s
+  2026-12-07     3/288        3    0   0.0%    1.47s       3    0   0.0%    1.55s
+
+=== spike classification  (spike = TTFT >= 3.0x baseline; rolling baseline, window=21)
+  ITL baseline spread across the run: 0.0-202.8 ms (20283.0x)
+  ^ wide. The congestion discriminator is blunt at this spread; prefer the rolling baseline and treat congestion labels as weak evidence.
+  normal                  1045  (99.90%)
+  congestion                 1  ( 0.10%)
+
+=== largest 1 non-normal samples
+      5.25s  2026-12-05T05:50:01  congestion
+            inter-token latency also degraded (5ms vs 2ms baseline)
+
+=== cold-start candidates: 0 of 1046 samples (0.00%)
+
+  These are samples where a target-model TTFT spike survived all
+  four discriminators. That is consistent with a pool scale-up /
+  model load, but is not proof of one. Report as 'consistent with'.

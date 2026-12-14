@@ -1,0 +1,5 @@
+*_raw.jsonl
+.env
+*.env
+__pycache__/
+.DS_Store

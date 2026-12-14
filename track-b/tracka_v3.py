@@ -2,9 +2,13 @@
 """
 tracka_v3.py -- observational cold-start sampling for POOLED serverless inference.
 
+Naming: this harness was "Track A" during development; the article and README
+call the serverless track "Track B". The file name and the record schema
+("tracka.observational.v3") keep the old letter so existing data stays valid.
+
 WHY THIS REPLACES THE FORCING DESIGN
 ------------------------------------
-Track A v1 tried to force a cold start by idling an endpoint, then measuring the
+v1 of this harness tried to force a cold start by idling an endpoint, then measuring the
 next request. That design is invalid for DigitalOcean Serverless Inference:
 capacity is pooled across all customers, so there is no per-customer instance to
 idle. Your silence does not make the model cold -- other tenants' traffic keeps
@@ -42,7 +46,9 @@ USAGE
       --control-model <popular-flagship-model> \
       --out samples.jsonl
 
-Intended to run from cron every 5 minutes for >= 7 days.
+Intended to run from cron every 5 minutes for >= 7 days. Before starting, and
+hourly during the run, add --check-models to confirm both IDs are still served;
+a model retired mid-run shows up as HTTP 404s, not as latency.
 """
 
 import argparse
@@ -67,6 +73,9 @@ HEADERS_OF_INTEREST = [
     "x-request-id", "x-ratelimit-remaining-requests",
     "x-ratelimit-remaining-tokens", "cf-ray", "server", "x-served-by",
     "x-instance-id", "x-do-region",
+    # Exposed by DO Serverless Inference as of Dec 2026 (no cf-ray any more).
+    "x-ratelimit-remaining-tokens-per-minute",
+    "x-model-router-selected-route", "x-model-affinity", "x-inference-routing",
 ]
 
 
@@ -187,10 +196,13 @@ def probe(base_url, model, api_key, prompt, max_tokens, timeout):
                 # may never reach content at all, yielding ttft_s=None on every
                 # sample. The leading `content: ""` chunk is empty and falsy,
                 # so it is counted as an empty delta rather than a token.
+                # Providers disagree on the thinking field name: some stream
+                # `reasoning_content`, others `reasoning`. Missing one would
+                # count every thinking token as an empty delta.
                 if delta.get("content"):
                     n_content += 1
                     token_times.append(time.perf_counter())
-                elif delta.get("reasoning_content"):
+                elif delta.get("reasoning_content") or delta.get("reasoning"):
                     n_reasoning += 1
                     token_times.append(time.perf_counter())
                 else:
@@ -230,6 +242,26 @@ def probe(base_url, model, api_key, prompt, max_tokens, timeout):
     return rec
 
 
+def list_models(base_url, api_key, timeout=30):
+    url = base_url.rstrip("/") + "/v1/models"
+    req = urllib.request.Request(url)
+    if api_key:
+        req.add_header("Authorization", f"Bearer {api_key}")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode())
+    return {m.get("id") for m in body.get("data", [])}
+
+
+def droplet_region(timeout=1.0):
+    """Region slug from the DigitalOcean metadata service, or None off-Droplet."""
+    url = "http://169.254.169.254/metadata/v1/region"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return resp.read().decode().strip() or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", required=True)
@@ -246,14 +278,27 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=16,
                     help="Needs to be >1 so inter-token latency is measurable. "
                          "16 is enough for a median and cheap in tokens.")
-    ap.add_argument("--timeout", type=float, default=300)
+    ap.add_argument("--timeout", type=float, default=300,
+                    help="Socket timeout per read, not a total deadline: a "
+                         "stream that keeps sending bytes can run longer. In "
+                         "the v3 run, stalled streams closed at ~600s with "
+                         "no tokens.")
     ap.add_argument("--repeat-delay-s", type=float, default=2.0)
     ap.add_argument("--no-repeat", action="store_true",
                     help="Skip the immediate second probe (halves token spend, "
                          "loses the within-sample warm baseline)")
     ap.add_argument("--dump-headers", action="store_true",
-                    help="Print all response headers from one probe and exit. "
-                         "Run once, then extend HEADERS_OF_INTEREST.")
+                    help="Print all response headers from /v1/models and from "
+                         "one streamed chat completion to the target, then "
+                         "exit. Run once, then extend HEADERS_OF_INTEREST.")
+    ap.add_argument("--check-models", action="store_true",
+                    help="Confirm the target and control IDs are listed by "
+                         "/v1/models, then exit (non-zero if either is "
+                         "missing). Run before starting cron, and hourly "
+                         "during the run to catch a retirement early.")
+    ap.add_argument("--client-region", default=None,
+                    help="Written into every record. Defaults to the Droplet "
+                         "metadata region, or CLIENT_REGION if set.")
     ap.add_argument("--out", default="samples.jsonl")
     args = ap.parse_args()
 
@@ -261,22 +306,69 @@ def main():
     if not api_key:
         print("warning: INFERENCE_API_KEY not set", file=sys.stderr)
 
+    if args.check_models:
+        try:
+            ids = list_models(args.base_url, api_key)
+        except Exception as exc:  # noqa: BLE001
+            print(f"{now_iso()}  check-models error: {exc!r}")
+            sys.exit(2)
+        wanted = [m for m in (args.target_model, args.control_model) if m]
+        missing = [m for m in wanted if m not in ids]
+        status = "MISSING " + ",".join(missing) if missing else "ok"
+        print(f"{now_iso()}  check-models {status}  "
+              f"({len(ids)} models listed)")
+        sys.exit(1 if missing else 0)
+
     if args.dump_headers:
         url = args.base_url.rstrip("/") + "/v1/models"
         req = urllib.request.Request(url)
         if api_key:
             req.add_header("Authorization", f"Bearer {api_key}")
+        print("=== GET /v1/models")
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 for k, v in resp.headers.items():
                     print(f"{k}: {v}")
         except Exception as exc:  # noqa: BLE001
             print(f"error: {exc!r}", file=sys.stderr)
+        print(f"\n=== POST /v1/chat/completions ({args.target_model})")
+        url = args.base_url.rstrip("/") + "/v1/chat/completions"
+        body = json.dumps({
+            "model": args.target_model,
+            "messages": [{"role": "user", "content": args.prompt}],
+            "max_tokens": args.max_tokens, "temperature": 0.0,
+            "stream": True,
+        }).encode()
+        req = urllib.request.Request(url, data=body, method="POST")
+        req.add_header("Content-Type", "application/json")
+        if api_key:
+            req.add_header("Authorization", f"Bearer {api_key}")
+        try:
+            with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+                for k, v in resp.headers.items():
+                    print(f"{k}: {v}")
+                print("\n--- first SSE lines")
+                for i, raw in enumerate(resp):
+                    line = raw.decode("utf-8", "replace").strip()
+                    if line:
+                        print(line)
+                    if i >= 12:
+                        break
+        except urllib.error.HTTPError as exc:
+            print(f"HTTP {exc.code}: {exc.read().decode()[:500]}",
+                  file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001
+            print(f"error: {exc!r}", file=sys.stderr)
         return
+
+    region = (args.client_region or os.environ.get("CLIENT_REGION")
+              or droplet_region())
 
     rec = {
         "schema": SCHEMA,
+        "harness_version": "3.1",
         "timestamp": now_iso(),
+        "client_region": region,
         "base_url": args.base_url,
         "prompt": args.prompt,
         "max_tokens": args.max_tokens,

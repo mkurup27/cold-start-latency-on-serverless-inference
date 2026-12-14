@@ -27,7 +27,7 @@ DROP_KEYS = {"resolved_ip", "host", "base_url", "authorization", "api_key"}
 SCRUB = [
     (re.compile(r"Bearer\s+[A-Za-z0-9._\-]+"), "Bearer [REDACTED]"),
     (re.compile(r"sk-[A-Za-z0-9]{16,}"), "[REDACTED_KEY]"),
-    (re.compile(r"dop_v1_[A-Za-z0-9]+"), "[REDACTED_TOKEN]"),
+    (re.compile(r"do[opr]_v1_[A-Za-z0-9]+"), "[REDACTED_TOKEN]"),
 ]
 
 
