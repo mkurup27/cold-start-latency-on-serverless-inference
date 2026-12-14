@@ -38,7 +38,7 @@ The conclusion is architectural: **caching is necessary but not sufficient**, an
 | C3 | + compile cache | 78.2 s |
 | C4 | + page cache (floor) | **52.9 s** |
 
-At the floor, only weight load (~8 s) scales with model size. Runtime + CUDA init (13.4 s), graph capture (11.5 s), and post-capture startup (7.0 s) are fixed.
+At the floor, weight load is only ~8 s and grows most with model size (5.8 s at 0.6B). Process start + imports (13.4 s, the `p3b_runtime_init` span), vLLM startup (7.1 s), graph capture (11.5 s), and post-capture startup (7.0 s) are near-fixed.
 
 ![Phase decomposition for Qwen3-8B across cache conditions C0-C4](https://doimages.nyc3.cdn.digitaloceanspaces.com/007BlogBanners2024/2026/MKTG-3052/phases_8b.png)
 
